@@ -241,6 +241,25 @@ pub fn compute_ports(
     return ComputePortsOutput { ports_x, ports_y };
 }
 
+enum RoutingConnection {
+    PortToPort(PortToPort),
+    StarBranch(StarBranch),
+}
+
+struct PortToPort {
+    connection: ConnectionID,
+    from_cell: (usize, usize),
+    to_cell: (usize, usize),
+}
+
+// 2-port connections with a branch_port are also regarded as two StarBranch'es
+struct StarBranch {
+    connection: ConnectionID,
+    from_cell: Option<(usize, usize)>,
+    to_cell: (usize, usize),
+    num_branches: usize,
+}
+
 pub fn route(input: &RouteInput) -> BoardRouterOutput {
     let channel_distance = input.channel_width + input.channel_spacing;
     let cells_per_pitch = (input.pitch / channel_distance).floor() as usize;
@@ -388,25 +407,6 @@ pub fn route(input: &RouteInput) -> BoardRouterOutput {
         }
     }
 
-    enum RoutingConnection {
-        PortToPort(PortToPort),
-        StarBranch(StarBranch),
-    }
-
-    struct PortToPort {
-        connection: ConnectionID,
-        from_cell: (usize, usize),
-        to_cell: (usize, usize),
-    }
-
-    // 2-port connections with a branch_port are also regarded as two StarBranch'es
-    struct StarBranch {
-        connection: ConnectionID,
-        from_cell: Option<(usize, usize)>,
-        to_cell: (usize, usize),
-        num_branches: usize,
-    }
-
     let mut routing_connections = Vec::new();
     for input_connection in input_connections.iter() {
         let RouteInputConnection { id: c_id, ports, .. } = input_connection;
@@ -518,276 +518,12 @@ pub fn route(input: &RouteInput) -> BoardRouterOutput {
 
     // Route connections sequentially
     for routing_connection in routing_connections {
-        let (c_id, ax, ay, bx, by);
-
-        match &routing_connection {
-            RoutingConnection::PortToPort(port_to_port) => {
-                c_id = port_to_port.connection;
-                (ax, ay) = port_to_port.from_cell;
-                (bx, by) = port_to_port.to_cell;
-            }
-            RoutingConnection::StarBranch(star_branch) => {
-                c_id = star_branch.connection;
-                if star_branch.from_cell.is_some() {
-                    (ax, ay) = star_branch.from_cell.unwrap();
-                    (bx, by) = star_branch.to_cell;
-                } else {
-                    continue;
-                }
-            }
-        }
-
-        let start_node_id = ax * cells_y + ay;
-        let target_node_id = bx * cells_y + by;
-        let (target_node_ix, target_node_iy) = (bx, by);
-
-        // Setup successor cell functions for rectilinear, octilinear, etc; Since they capture some variables (e.g., cells_x/y), they need to be defined here.
-        let rectilinear = |a: &AStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> {
-            let current = a.node.0;
-            let (nix, niy) = (current / cells_y, current % cells_y);
-            let options = match a.node.1 {
-                Some(previous) => {
-                    let (pix, piy) = (previous / cells_y, previous % cells_y);
-                    if pix < nix {
-                        Vec::from([
-                            up_if_exists((nix, niy)),
-                            down_if_exists((nix, niy), cells_y),
-                            right_if_exists((nix, niy), cells_x),
-                        ])
-                    } else if pix > nix {
-                        Vec::from([
-                            up_if_exists((nix, niy)),
-                            down_if_exists((nix, niy), cells_y),
-                            left_if_exists((nix, niy)),
-                        ])
-                    } else if piy < niy {
-                        Vec::from([
-                            down_if_exists((nix, niy), cells_y),
-                            left_if_exists((nix, niy)),
-                            right_if_exists((nix, niy), cells_x),
-                        ])
-                    } else if piy > niy {
-                        Vec::from([
-                            up_if_exists((nix, niy)),
-                            left_if_exists((nix, niy)),
-                            right_if_exists((nix, niy), cells_x),
-                        ])
-                    } else {
-                        panic!()
-                    }
-                }
-                None => Vec::from([
-                    down_if_exists((nix, niy), cells_y),
-                    up_if_exists((nix, niy)),
-                    left_if_exists((nix, niy)),
-                    right_if_exists((nix, niy), cells_x),
-                ]),
-            };
-
-            // Check whether the cell can be reached (is unblocked)
-            options
-                .into_iter()
-                .filter_map(|o| -> Option<((usize, Option<usize>), f64)> {
-                    match o {
-                        Some(((x, y), c)) => {
-                            let cell_id = x * cells_y + y;
-                            let node = &nodes[cell_id];
-                            if node.blocked {
-                                return None;
-                            }
-                            if let Some(c) = node.connection {
-                                if c != c_id {
-                                    return None;
-                                }
-                            }
-                            Some(((cell_id, Some(current)), c))
-                        }
-                        _ => None,
-                    }
-                })
-                .collect()
-        };
-
-        let octilinear = |a: &AStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> {
-            let current = a.node.0;
-            let (nix, niy) = (current / cells_y, current % cells_y);
-            let options = match a.node.1 {
-                Some(previous) => {
-                    let (pix, piy) = (previous / cells_y, previous % cells_y);
-                    if pix < nix {
-                        if piy < niy {
-                            Vec::from([
-                                down_if_exists((nix, niy), cells_y),
-                                right_down_if_exists((nix, niy), cells_x, cells_y),
-                                right_if_exists((nix, niy), cells_x),
-                            ])
-                        } else if piy > niy {
-                            Vec::from([
-                                up_if_exists((nix, niy)),
-                                right_up_if_exists((nix, niy), cells_x),
-                                right_if_exists((nix, niy), cells_x),
-                            ])
-                        } else {
-                            Vec::from([
-                                right_up_if_exists((nix, niy), cells_x),
-                                right_down_if_exists((nix, niy), cells_x, cells_y),
-                                right_if_exists((nix, niy), cells_x),
-                            ])
-                        }
-                    } else if pix > nix {
-                        if piy < niy {
-                            Vec::from([
-                                down_if_exists((nix, niy), cells_y),
-                                left_down_if_exists((nix, niy), cells_y),
-                                left_if_exists((nix, niy)),
-                            ])
-                        } else if piy > niy {
-                            Vec::from([
-                                up_if_exists((nix, niy)),
-                                left_up_if_exists((nix, niy)),
-                                left_if_exists((nix, niy)),
-                            ])
-                        } else {
-                            Vec::from([
-                                left_up_if_exists((nix, niy)),
-                                left_down_if_exists((nix, niy), cells_y),
-                                left_if_exists((nix, niy)),
-                            ])
-                        }
-                    } else if piy < niy {
-                        Vec::from([
-                            down_if_exists((nix, niy), cells_y),
-                            left_down_if_exists((nix, niy), cells_y),
-                            right_down_if_exists((nix, niy), cells_x, cells_y),
-                        ])
-                    } else if piy > niy {
-                        Vec::from([
-                            up_if_exists((nix, niy)),
-                            left_up_if_exists((nix, niy)),
-                            right_up_if_exists((nix, niy), cells_x),
-                        ])
-                    } else {
-                        panic!()
-                    }
-                }
-                None => Vec::from([
-                    down_if_exists((nix, niy), cells_y),
-                    left_down_if_exists((nix, niy), cells_y),
-                    right_down_if_exists((nix, niy), cells_x, cells_y),
-                    up_if_exists((nix, niy)),
-                    left_up_if_exists((nix, niy)),
-                    right_up_if_exists((nix, niy), cells_x),
-                    left_if_exists((nix, niy)),
-                    right_if_exists((nix, niy), cells_x),
-                ]),
-            };
-
-            // Check whether the cell can be reached (is unblocked, and for diagonal connections, diagonal neighbors are unblocked)
-            options
-                .into_iter()
-                .filter_map(|o| -> Option<((usize, Option<usize>), f64)> {
-                    match o {
-                        Some(((x, y), c)) => {
-                            let cell_id = x * cells_y + y;
-                            let node = &nodes[cell_id];
-                            if node.blocked {
-                                return None;
-                            }
-                            if let Some(c) = node.connection {
-                                if c != c_id {
-                                    return None;
-                                }
-                            }
-                            if nix != x && niy != y {
-                                let block_a_id = nix * cells_y + y;
-                                let node_a = &nodes[block_a_id];
-                                if node_a.blocked {
-                                    return None;
-                                }
-                                if let Some(c) = node_a.connection {
-                                    if c != c_id {
-                                        return None;
-                                    }
-                                }
-
-                                let block_b_id = x * cells_y + niy;
-                                let node_b = &nodes[block_b_id];
-                                if node_b.blocked {
-                                    return None;
-                                }
-                                if let Some(c) = node_b.connection {
-                                    if c != c_id {
-                                        return None;
-                                    }
-                                }
-                            }
-                            Some(((cell_id, Some(current)), c))
-                        }
-                        _ => None,
-                    }
-                })
-                .collect()
-        };
-
-        // Set successor function depending on input layout
-        let successors: &dyn Fn(&AStarNode<(usize, Option<usize>)>) -> Vec<((usize, Option<usize>), f64)> = match input.layout {
-            Layout::Rectilinear => &rectilinear,
-            Layout::Octilinear => &octilinear,
-        };
-
-        let is_target = |n: &(usize, Option<usize>)| -> bool { n.0 == target_node_id };
-
-        // Set euclidean distance as heuristic
-        let heuristic = |i: &(usize, Option<usize>)| -> f64 {
-            let (nix, niy) = (i.0 / cells_y, i.0 % cells_y);
-            let dx = nix.abs_diff(target_node_ix);
-            let dy = niy.abs_diff(target_node_iy);
-            f64::hypot(dx as f64, dy as f64)
-        };
-
-        let result = a_star(
-            if !nodes[start_node_id].blocked || (nodes[start_node_id].connection.is_some() && nodes[start_node_id].connection.unwrap() == c_id) {
-                Vec::from([(start_node_id, None)])
-            } else {
-                Vec::new()
-            },
-            &heuristic,
-            &successors,
-            &is_target,
-            None,
+        let success = route_single_connection(
+            routing_connection, cells_x, cells_y, &mut nodes, input,
+				cell_offset_x, cell_offset_y, cell_size, &mut output_connections
         );
-
-        // Block the cells of the resulting path so that no subsequent routings can interfere with it.
-        match result {
-            Some(path) => {
-                succesful_routings += 1;
-                let channel = path
-                    .into_iter()
-                    .map(|n| {
-                        let node = &mut nodes[n.0];
-                        node.blocked = true;
-                        let (n0ix, n0iy) = (n.0 / cells_y, n.0 % cells_y);
-                        [cell_offset_x + n0ix as f64 * cell_size, cell_offset_y + n0iy as f64 * cell_size]
-                    })
-                    .collect::<Channel>();
-                match &routing_connection {
-                    RoutingConnection::PortToPort(port_to_port) => {
-                        output_connections.push((port_to_port.connection, Vec::from([channel])));
-                    }
-                    RoutingConnection::StarBranch(star_branch) => {
-                        let output_connection_option = output_connections
-                            .iter_mut()
-                            .find(|o| o.0 == star_branch.connection);
-                        if let Some(output_connection) = output_connection_option {
-                            output_connection.1.push(channel);
-                        } else {
-                            output_connections.push((star_branch.connection, Vec::from([channel])));
-                        }
-                    }
-                }
-            }
-            _ => (),
-        }
+        if success { succesful_routings += 1; }
+        // remove sucessful routings as mut param
     }
 
     let output = BoardRouterOutputBoard {
@@ -800,5 +536,283 @@ pub fn route(input: &RouteInput) -> BoardRouterOutput {
         Ok(output)
     } else {
         Err(BoardRouterOutputError::PartialResult(output))
+    }
+}
+
+
+fn route_single_connection(
+    routing_connection: RoutingConnection, cells_x: usize, cells_y: usize, nodes: &mut [GridNode],
+    input: &RouteInput, cell_offset_x: f64, cell_offset_y: f64, cell_size: f64,
+	 output_connections: &mut Vec::<BoardRouterOutputConnection>) -> bool
+{
+    let (c_id, ax, ay, bx, by);
+
+    match &routing_connection {
+        RoutingConnection::PortToPort(port_to_port) => {
+            c_id = port_to_port.connection;
+            (ax, ay) = port_to_port.from_cell;
+            (bx, by) = port_to_port.to_cell;
+        }
+        RoutingConnection::StarBranch(star_branch) => {
+            c_id = star_branch.connection;
+            if star_branch.from_cell.is_some() {
+                (ax, ay) = star_branch.from_cell.unwrap();
+                (bx, by) = star_branch.to_cell;
+            } else {
+                return false; //continue; //XXX: return none?
+            }
+        }
+    }
+
+    let start_node_id = ax * cells_y + ay;
+    let target_node_id = bx * cells_y + by;
+    let (target_node_ix, target_node_iy) = (bx, by);
+
+    // Setup successor cell functions for rectilinear, octilinear, etc; Since they capture some variables (e.g., cells_x/y), they need to be defined here.
+    let rectilinear = |a: &AStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> {
+        let current = a.node.0;
+        let (nix, niy) = (current / cells_y, current % cells_y);
+        let options = match a.node.1 {
+            Some(previous) => {
+                let (pix, piy) = (previous / cells_y, previous % cells_y);
+                if pix < nix {
+                    Vec::from([
+                        up_if_exists((nix, niy)),
+                        down_if_exists((nix, niy), cells_y),
+                        right_if_exists((nix, niy), cells_x),
+                    ])
+                } else if pix > nix {
+                    Vec::from([
+                        up_if_exists((nix, niy)),
+                        down_if_exists((nix, niy), cells_y),
+                        left_if_exists((nix, niy)),
+                    ])
+                } else if piy < niy {
+                    Vec::from([
+                        down_if_exists((nix, niy), cells_y),
+                        left_if_exists((nix, niy)),
+                        right_if_exists((nix, niy), cells_x),
+                    ])
+                } else if piy > niy {
+                    Vec::from([
+                        up_if_exists((nix, niy)),
+                        left_if_exists((nix, niy)),
+                        right_if_exists((nix, niy), cells_x),
+                    ])
+                } else {
+                    panic!()
+                }
+            }
+            None => Vec::from([
+                down_if_exists((nix, niy), cells_y),
+                up_if_exists((nix, niy)),
+                left_if_exists((nix, niy)),
+                right_if_exists((nix, niy), cells_x),
+            ]),
+        };
+
+        // Check whether the cell can be reached (is unblocked)
+        options
+            .into_iter()
+            .filter_map(|o| -> Option<((usize, Option<usize>), f64)> {
+                match o {
+                    Some(((x, y), c)) => {
+                        let cell_id = x * cells_y + y;
+                        let node = &nodes[cell_id];
+                        if node.blocked {
+                            return None;
+                        }
+                        if let Some(c) = node.connection {
+                            if c != c_id {
+                                return None;
+                            }
+                        }
+                        Some(((cell_id, Some(current)), c))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+
+    let octilinear = |a: &AStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> {
+        let current = a.node.0;
+        let (nix, niy) = (current / cells_y, current % cells_y);
+        let options = match a.node.1 {
+            Some(previous) => {
+                let (pix, piy) = (previous / cells_y, previous % cells_y);
+                if pix < nix {
+                    if piy < niy {
+                        Vec::from([
+                            down_if_exists((nix, niy), cells_y),
+                            right_down_if_exists((nix, niy), cells_x, cells_y),
+                            right_if_exists((nix, niy), cells_x),
+                        ])
+                    } else if piy > niy {
+                        Vec::from([
+                            up_if_exists((nix, niy)),
+                            right_up_if_exists((nix, niy), cells_x),
+                            right_if_exists((nix, niy), cells_x),
+                        ])
+                    } else {
+                        Vec::from([
+                            right_up_if_exists((nix, niy), cells_x),
+                            right_down_if_exists((nix, niy), cells_x, cells_y),
+                            right_if_exists((nix, niy), cells_x),
+                        ])
+                    }
+                } else if pix > nix {
+                    if piy < niy {
+                        Vec::from([
+                            down_if_exists((nix, niy), cells_y),
+                            left_down_if_exists((nix, niy), cells_y),
+                            left_if_exists((nix, niy)),
+                        ])
+                    } else if piy > niy {
+                        Vec::from([
+                            up_if_exists((nix, niy)),
+                            left_up_if_exists((nix, niy)),
+                            left_if_exists((nix, niy)),
+                        ])
+                    } else {
+                        Vec::from([
+                            left_up_if_exists((nix, niy)),
+                            left_down_if_exists((nix, niy), cells_y),
+                            left_if_exists((nix, niy)),
+                        ])
+                    }
+                } else if piy < niy {
+                    Vec::from([
+                        down_if_exists((nix, niy), cells_y),
+                        left_down_if_exists((nix, niy), cells_y),
+                        right_down_if_exists((nix, niy), cells_x, cells_y),
+                    ])
+                } else if piy > niy {
+                    Vec::from([
+                        up_if_exists((nix, niy)),
+                        left_up_if_exists((nix, niy)),
+                        right_up_if_exists((nix, niy), cells_x),
+                    ])
+                } else {
+                    panic!()
+                }
+            }
+            None => Vec::from([
+                down_if_exists((nix, niy), cells_y),
+                left_down_if_exists((nix, niy), cells_y),
+                right_down_if_exists((nix, niy), cells_x, cells_y),
+                up_if_exists((nix, niy)),
+                left_up_if_exists((nix, niy)),
+                right_up_if_exists((nix, niy), cells_x),
+                left_if_exists((nix, niy)),
+                right_if_exists((nix, niy), cells_x),
+            ]),
+        };
+
+        // Check whether the cell can be reached (is unblocked, and for diagonal connections, diagonal neighbors are unblocked)
+        options
+            .into_iter()
+            .filter_map(|o| -> Option<((usize, Option<usize>), f64)> {
+                match o {
+                    Some(((x, y), c)) => {
+                        let cell_id = x * cells_y + y;
+                        let node = &nodes[cell_id];
+                        if node.blocked {
+                            return None;
+                        }
+                        if let Some(c) = node.connection {
+                            if c != c_id {
+                                return None;
+                            }
+                        }
+                        if nix != x && niy != y {
+                            let block_a_id = nix * cells_y + y;
+                            let node_a = &nodes[block_a_id];
+                            if node_a.blocked {
+                                return None;
+                            }
+                            if let Some(c) = node_a.connection {
+                                if c != c_id {
+                                    return None;
+                                }
+                            }
+
+                            let block_b_id = x * cells_y + niy;
+                            let node_b = &nodes[block_b_id];
+                            if node_b.blocked {
+                                return None;
+                            }
+                            if let Some(c) = node_b.connection {
+                                if c != c_id {
+                                    return None;
+                                }
+                            }
+                        }
+                        Some(((cell_id, Some(current)), c))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+
+    // Set successor function depending on input layout
+    let successors: &dyn Fn(&AStarNode<(usize, Option<usize>)>) -> Vec<((usize, Option<usize>), f64)> = match input.layout {
+        Layout::Rectilinear => &rectilinear,
+        Layout::Octilinear => &octilinear,
+    };
+
+    let is_target = |n: &(usize, Option<usize>)| -> bool { n.0 == target_node_id };
+
+    // Set euclidean distance as heuristic
+    let heuristic = |i: &(usize, Option<usize>)| -> f64 {
+        let (nix, niy) = (i.0 / cells_y, i.0 % cells_y);
+        let dx = nix.abs_diff(target_node_ix);
+        let dy = niy.abs_diff(target_node_iy);
+        f64::hypot(dx as f64, dy as f64)
+    };
+
+    let result = a_star(
+        if !nodes[start_node_id].blocked || (nodes[start_node_id].connection.is_some() && nodes[start_node_id].connection.unwrap() == c_id) {
+            Vec::from([(start_node_id, None)])
+        } else {
+            Vec::new()
+        },
+        &heuristic,
+        &successors,
+        &is_target,
+        None,
+    );
+
+    // Block the cells of the resulting path so that no subsequent routings can interfere with it.
+    match result {
+        Some(path) => {
+            let channel = path
+                .into_iter()
+                .map(|n| {
+                    let node = &mut nodes[n.0];
+                    node.blocked = true;
+                    let (n0ix, n0iy) = (n.0 / cells_y, n.0 % cells_y);
+                    [cell_offset_x + n0ix as f64 * cell_size, cell_offset_y + n0iy as f64 * cell_size]
+                })
+                .collect::<Channel>();
+            match &routing_connection {
+                RoutingConnection::PortToPort(port_to_port) => {
+                    output_connections.push((port_to_port.connection, Vec::from([channel])));
+                }
+                RoutingConnection::StarBranch(star_branch) => {
+                    let output_connection_option = output_connections
+                        .iter_mut()
+                        .find(|o| o.0 == star_branch.connection);
+                    if let Some(output_connection) = output_connection_option {
+                        output_connection.1.push(channel);
+                    } else {
+                        output_connections.push((star_branch.connection, Vec::from([channel])));
+                    }
+                }
+            }
+            return true; // *succesful_routings += 1;
+        }
+        _ => (return false),
     }
 }
