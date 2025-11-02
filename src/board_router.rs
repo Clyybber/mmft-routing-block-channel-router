@@ -7,6 +7,13 @@ use std::{
 
 use crate::graph_search::{a_star, AStarNode};
 
+/*
+use web_sys::console;
+use rand::Rng;
+use rand::rngs::SmallRng;
+use rand::SeedableRng;
+*/
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct RouteInput {
     pub channel_width: f64,
@@ -59,7 +66,7 @@ pub type Channel = Vec<Point>;
 
 pub type Point = [f64; 2]; // a point in 2D (x, y)
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct GridNode {
     connection: Option<ConnectionID>,
     blocked: bool,
@@ -260,7 +267,18 @@ struct StarBranch {
     num_branches: usize,
 }
 
+#[derive(PartialEq, Eq, Hash, Debug)]
+pub enum RouteMethod {
+    SortByShortestBeeline,
+    SortByShortestRoute,
+    ReSortByShortestRoute,
+}
+
 pub fn route(input: &RouteInput) -> BoardRouterOutput {
+    route_with_method(input, &RouteMethod::SortByShortestRoute)
+}
+
+pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRouterOutput {
     let channel_distance = input.channel_width + input.channel_spacing;
     let cells_per_pitch = (input.pitch / channel_distance).floor() as usize;
     let cell_size = input.pitch / (cells_per_pitch as f64);
@@ -447,59 +465,75 @@ pub fn route(input: &RouteInput) -> BoardRouterOutput {
     }
     let n_routing_connections = routing_connections.len();
 
-    // Sort connections by multi-connections and direct distance, ascending
-    fn cmp_connections(a: &RoutingConnection, b: &RoutingConnection) -> Ordering {
-        match (a, b) {
-            (
-                RoutingConnection::PortToPort(a_port_to_port),
-                RoutingConnection::PortToPort(b_port_to_port),
-            ) => {
-                let adx = usize::abs_diff(a_port_to_port.from_cell.0, a_port_to_port.to_cell.0);
-                let ady = usize::abs_diff(a_port_to_port.from_cell.1, a_port_to_port.to_cell.1);
-                let bdx = usize::abs_diff(b_port_to_port.from_cell.0, b_port_to_port.to_cell.0);
-                let bdy = usize::abs_diff(b_port_to_port.from_cell.1, b_port_to_port.to_cell.1);
+    let mut output_connections = Vec::<BoardRouterOutputConnection>::new();
 
-                let al = f64::hypot(adx as f64, ady as f64);
-                let bl = f64::hypot(bdx as f64, bdy as f64);
-                return f64::partial_cmp(&al, &bl).unwrap();
+    if routing_connections.len() == 0 {
+        return Err(BoardRouterOutputError::NoInputConnections);
+    }
+/*
+    // Block some nodes
+    let mut rng = SmallRng::seed_from_u64(1);
+    let num_obstacles = 2;
+    for _ in 0..num_obstacles {
+        let x = rng.gen_range(0..cells_x);
+        let y = rng.gen_range(0..cells_y);
+        let idx = x * cells_y + y;
+        // Only block if not reserved for a connection
+        if nodes[idx].connection.is_none() && !nodes[idx].blocked {
+            nodes[idx].blocked = true;
+        }
+        // Try to grow the blockage a bit
+        for _ in 0..rng.gen_range(0..3) {
+            let direction = rng.gen_range(0..4);
+            let (nx, ny) = match direction {
+                0 => (x.wrapping_sub(1), y),     // left
+                1 => (x + 1, y),                 // right
+                2 => (x, y.wrapping_sub(1)),     // up
+                3 => (x, y + 1),                 // down
+                _ => (x, y),
+            };
+            if nx < cells_x && ny < cells_y {
+                let nidx = nx * cells_y + ny;
+                if nodes[nidx].connection.is_none() && !nodes[nidx].blocked {
+                    nodes[nidx].blocked = true;
+                }
             }
-            (RoutingConnection::PortToPort(_), RoutingConnection::StarBranch(_)) => {
-                return Ordering::Greater
+        }
+    }
+*/
+    let mut succesful_routings = 0;
+
+    //pub struct ConflictSets { }
+
+    #[inline]
+    fn beeline_distance(c: &RoutingConnection) -> f64 {
+        let (cdx, cdy) = match c {
+            RoutingConnection::PortToPort(c) => (
+                usize::abs_diff(c.from_cell.0, c.to_cell.0),
+                usize::abs_diff(c.from_cell.1, c.to_cell.1)),
+            RoutingConnection::StarBranch(c) => (
+                usize::abs_diff(c.from_cell.unwrap().0, c.to_cell.0),
+                usize::abs_diff(c.from_cell.unwrap().1, c.to_cell.1))
+        };
+        return f64::hypot(cdx as f64, cdy as f64);
+    }
+
+    // Sorts connections by multi-connections and a provided metric, ascending
+    fn cmp_connections(a: &RoutingConnection, metric_a: f64, b: &RoutingConnection, metric_b: f64) -> Ordering {
+        match (a, b) {
+            (RoutingConnection::PortToPort(_), RoutingConnection::PortToPort(_)) => {
+                return f64::partial_cmp(&metric_a, &metric_b).unwrap();
             }
-            (RoutingConnection::StarBranch(_), RoutingConnection::PortToPort(_)) => {
-                return Ordering::Less
-            }
-            (
-                RoutingConnection::StarBranch(a_star_branch),
-                RoutingConnection::StarBranch(b_star_branch),
-            ) => {
-                let cmp_num_branches =
-                    usize::cmp(&a_star_branch.num_branches, &b_star_branch.num_branches);
+            (RoutingConnection::PortToPort(_), RoutingConnection::StarBranch(_)) => { return Ordering::Greater }
+            (RoutingConnection::StarBranch(_), RoutingConnection::PortToPort(_)) => { return Ordering::Less }
+            (RoutingConnection::StarBranch(a_star_branch), RoutingConnection::StarBranch(b_star_branch)) => {
+                let cmp_num_branches = usize::cmp(&a_star_branch.num_branches, &b_star_branch.num_branches);
                 match cmp_num_branches {
                     Ordering::Equal => {
                         if a_star_branch.from_cell.is_none() || b_star_branch.from_cell.is_none() {
                             return Ordering::Equal; // Don't care
                         }
-                        let adx = usize::abs_diff(
-                            a_star_branch.from_cell.unwrap().0,
-                            a_star_branch.to_cell.0,
-                        );
-                        let ady = usize::abs_diff(
-                            a_star_branch.from_cell.unwrap().1,
-                            a_star_branch.to_cell.1,
-                        );
-                        let bdx = usize::abs_diff(
-                            b_star_branch.from_cell.unwrap().0,
-                            b_star_branch.to_cell.0,
-                        );
-                        let bdy = usize::abs_diff(
-                            b_star_branch.from_cell.unwrap().1,
-                            b_star_branch.to_cell.1,
-                        );
-
-                        let al = f64::hypot(adx as f64, ady as f64);
-                        let bl = f64::hypot(bdx as f64, bdy as f64);
-                        return f64::partial_cmp(&al, &bl).unwrap();
+                        return f64::partial_cmp(&metric_a, &metric_b).unwrap();
                     }
                     o => return o,
                 }
@@ -507,23 +541,60 @@ pub fn route(input: &RouteInput) -> BoardRouterOutput {
         }
     }
 
-    routing_connections.sort_by(&cmp_connections);
-    let mut output_connections = Vec::<BoardRouterOutputConnection>::new();
+    // Sort connections by multi-connections and the beeline/direct distance, ascending
+    // Even when using other methods/metrics, sort by beeline distance first to serve as tie-breaker:
+    routing_connections.sort_by(|a, b| cmp_connections(a, beeline_distance(a), b, beeline_distance(b)));
 
-    if routing_connections.len() == 0 {
-        return Err(BoardRouterOutputError::NoInputConnections);
+    let sort_by_route = |conns: Vec<RoutingConnection>, nodes: &[GridNode]| -> Vec<RoutingConnection> {
+        let compute_route_length = |routing_connection: &RoutingConnection| -> f64 {
+            match route_single_connection(routing_connection, cells_x, cells_y, &nodes, input) {
+                Some(path) => {
+                    let channel = to_channel(path, cells_y, cell_offset_x, cell_offset_y, cell_size);
+                    channel_length(&channel) // Maybe another useful metric would be the occupied/blocked nodes?
+                }
+                _ => 0.0 // 0.0 => fail early, f64::INFINITY => partial result will be more complete
+            }
+        };
+        let mut with_metric: Vec<_> = conns.into_iter().map(|c| {
+            let m = compute_route_length(&c);
+            (c, m)
+        }).collect();
+        with_metric.sort_by(|(a, al), (b, bl)| cmp_connections(a, *al, b, *bl));
+        return with_metric.into_iter().map(|(conn, _)| conn).collect();
+    };
+
+    match method {
+        RouteMethod::SortByShortestRoute => {
+            routing_connections = sort_by_route(routing_connections, &nodes);
+        }
+        RouteMethod::SortByShortestBeeline | RouteMethod::ReSortByShortestRoute => {
+            // No need to sort again for shortest beeline, and for ReSort, we sort in the loop anyways
+        }
     }
 
-    let mut succesful_routings = 0;
-
     // Route connections sequentially
-    for routing_connection in routing_connections {
-        let success = route_single_connection(
-            routing_connection, cells_x, cells_y, &mut nodes, input,
-				cell_offset_x, cell_offset_y, cell_size, &mut output_connections
-        );
-        if success { succesful_routings += 1; }
-        // remove sucessful routings as mut param
+    for i in 0..routing_connections.len() {
+
+        match method {
+            RouteMethod::ReSortByShortestRoute => {
+                let remaining_connections: Vec<_> = routing_connections.drain(i..).collect();
+                routing_connections.extend( sort_by_route(remaining_connections, &nodes) );
+            }
+            _ => {}
+        }
+
+        let routing_connection = &routing_connections[i];
+        let result = route_single_connection(&routing_connection, cells_x, cells_y, &nodes, input);
+        match result {
+            Some(path) => {
+                // Block the cells of the resulting path so that no subsequent routings can interfere with it.
+                block_cells(&path, &mut nodes);
+                let channel = to_channel(path, cells_y, cell_offset_x, cell_offset_y, cell_size);
+                add_to_output(&routing_connection, channel, &mut output_connections);
+                succesful_routings += 1;
+            }
+            _ => { }
+        }
     }
 
     let output = BoardRouterOutputBoard {
@@ -541,9 +612,8 @@ pub fn route(input: &RouteInput) -> BoardRouterOutput {
 
 
 fn route_single_connection(
-    routing_connection: RoutingConnection, cells_x: usize, cells_y: usize, nodes: &mut [GridNode],
-    input: &RouteInput, cell_offset_x: f64, cell_offset_y: f64, cell_size: f64,
-	 output_connections: &mut Vec::<BoardRouterOutputConnection>) -> bool
+    routing_connection: &RoutingConnection, cells_x: usize, cells_y: usize, nodes: &[GridNode],
+    input: &RouteInput) -> Option<VecDeque<(usize, Option<usize>)>>
 {
     let (c_id, ax, ay, bx, by);
 
@@ -559,7 +629,7 @@ fn route_single_connection(
                 (ax, ay) = star_branch.from_cell.unwrap();
                 (bx, by) = star_branch.to_cell;
             } else {
-                return false; //continue; //XXX: return none?
+                return None;
             }
         }
     }
@@ -772,7 +842,7 @@ fn route_single_connection(
         f64::hypot(dx as f64, dy as f64)
     };
 
-    let result = a_star(
+    return a_star(
         if !nodes[start_node_id].blocked || (nodes[start_node_id].connection.is_some() && nodes[start_node_id].connection.unwrap() == c_id) {
             Vec::from([(start_node_id, None)])
         } else {
@@ -783,36 +853,48 @@ fn route_single_connection(
         &is_target,
         None,
     );
+}
 
+#[inline]
+pub fn channel_length(channel: &Channel) -> f64 {
+    channel.iter().zip(channel.iter().skip(1)).map(
+        |([x1,y1], [x2,y2])| f64::hypot(x1 - x2, y1 - y2)
+    ).sum::<f64>()
+}
+
+#[inline]
+fn block_cells(path: &VecDeque<(usize, Option<usize>)>, nodes: &mut [GridNode]) {
     // Block the cells of the resulting path so that no subsequent routings can interfere with it.
-    match result {
-        Some(path) => {
-            let channel = path
-                .into_iter()
-                .map(|n| {
-                    let node = &mut nodes[n.0];
-                    node.blocked = true;
-                    let (n0ix, n0iy) = (n.0 / cells_y, n.0 % cells_y);
-                    [cell_offset_x + n0ix as f64 * cell_size, cell_offset_y + n0iy as f64 * cell_size]
-                })
-                .collect::<Channel>();
-            match &routing_connection {
-                RoutingConnection::PortToPort(port_to_port) => {
-                    output_connections.push((port_to_port.connection, Vec::from([channel])));
-                }
-                RoutingConnection::StarBranch(star_branch) => {
-                    let output_connection_option = output_connections
-                        .iter_mut()
-                        .find(|o| o.0 == star_branch.connection);
-                    if let Some(output_connection) = output_connection_option {
-                        output_connection.1.push(channel);
-                    } else {
-                        output_connections.push((star_branch.connection, Vec::from([channel])));
-                    }
-                }
-            }
-            return true; // *succesful_routings += 1;
+    for n in path.into_iter() {
+        nodes[n.0].blocked = true;
+    }
+}
+
+#[inline]
+fn to_channel(path: VecDeque<(usize, Option<usize>)>, cells_y: usize, cell_offset_x: f64, cell_offset_y: f64, cell_size: f64) -> Channel {
+    path.into_iter()
+        .map(|n| {
+            let (n0ix, n0iy) = (n.0 / cells_y, n.0 % cells_y);
+            [cell_offset_x + n0ix as f64 * cell_size, cell_offset_y + n0iy as f64 * cell_size]
+        })
+        .collect::<Channel>()
+}
+
+#[inline]
+fn add_to_output(routing_connection: &RoutingConnection, channel: Channel, output_connections: &mut Vec::<BoardRouterOutputConnection>) {
+    match &routing_connection {
+        RoutingConnection::PortToPort(port_to_port) => {
+            output_connections.push((port_to_port.connection, Vec::from([channel])));
         }
-        _ => (return false),
+        RoutingConnection::StarBranch(star_branch) => {
+            let output_connection_option = output_connections
+                .iter_mut()
+                .find(|o| o.0 == star_branch.connection);
+            if let Some(output_connection) = output_connection_option {
+                output_connection.1.push(channel);
+            } else {
+                output_connections.push((star_branch.connection, Vec::from([channel])));
+            }
+        }
     }
 }
