@@ -48,3 +48,8 @@ path = "benches/valid_benchmarks.rs"
 [[bench]]
 name = "benchmarks"
 harness = false
+
+[[bin]]
+name = "compare_methods"
+path = "benches/compare_methods.rs"
+

@@ -5,7 +5,8 @@ use std::{
 };
 
 use mmft_board_router::board_router::{
-    compute_ports, route, ComputePortsInput, ComputePortsOutput, ConnectionID, Layout, RouteInput, RouteInputConnection
+    compute_ports, route, ComputePortsInput, ComputePortsOutput, ConnectionID, Layout, RouteInput, RouteInputConnection,
+    route_with_method, RouteMethod
 };
 use threadpool::ThreadPool;
 
@@ -21,10 +22,10 @@ fn main() {
 
     //set1(250, false);
     //set2(250, false);
-    //set3(250, false);
-    //set4(250, false);
-    //set5(250, false);
-    //set6(250, false);
+    //set3(100, false);
+    //set4(100, false);
+    //set5(100, false);
+    //set6(100, false);
     //set7(250, false);
     //set8(250, false);
     //set9(250, false);
@@ -629,12 +630,20 @@ fn set20(cases: usize, silent: bool) {
     )
 }
 
-fn generate_case_group(group_name: &str, options: &RandomGenerationOptions) {
+fn generate_case_group_with_methods(group_name: &str, options: &RandomGenerationOptions, methods: &[RouteMethod]) {
+    println!("{}",group_name);
     let cases_path = Path::new(DIR);
-    let case_batch = random_cases(options);
+    let case_batch = random_cases(options, methods);
     let case_batch_path = cases_path.join(group_name);
     let _ = fs::create_dir_all(&case_batch_path);
     write_to_files(&case_batch_path, &case_batch);
+}
+
+fn generate_case_group(group_name: &str, options: &RandomGenerationOptions) {
+    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsB"), options, &[RouteMethod::SortByShortestBeeline, RouteMethod::SortByShortestRoute]);
+    generate_case_group_with_methods(&(group_name.to_owned() + "_BvsC"), options, &[RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]);
+    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsC"), options, &[RouteMethod::SortByShortestBeeline, RouteMethod::ReSortByShortestRoute]);
+    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsBvsC"), options, &[RouteMethod::SortByShortestBeeline, RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]);
 }
 
 fn write_to_files(path: &Path, cases: &Vec<(String, RouteInput)>) {
@@ -786,7 +795,7 @@ struct RandomGenerationOptions {
     layout: Layout,
 }
 
-fn random_cases(options: &RandomGenerationOptions) -> Vec<(String, RouteInput)> {
+fn random_cases(options: &RandomGenerationOptions, methods: &[RouteMethod]) -> Vec<(String, RouteInput)> {
     let &RandomGenerationOptions {
         n_connections,
         n_cases,
@@ -858,7 +867,7 @@ fn random_cases(options: &RandomGenerationOptions) -> Vec<(String, RouteInput)> 
                         layout,
                         max_ports: MAX_PORTS,
                         connections: connections.clone(),
-                    })
+                    }, methods)
                 },
                 incremental_tries_per_connection,
             );
@@ -884,7 +893,7 @@ fn random_cases(options: &RandomGenerationOptions) -> Vec<(String, RouteInput)> 
             connections,
         };
 
-        if has_successful_result(&input) {
+        if has_successful_result(&input, methods) {
             cases.push((nanoid!(), input));
         }
 
@@ -900,10 +909,11 @@ fn random_cases(options: &RandomGenerationOptions) -> Vec<(String, RouteInput)> 
     cases
 }
 
-fn has_successful_result(input: &RouteInput) -> bool {
-    let result = route(input);
-    match result {
-        Ok(_) => true,
-        Err(_) => false,
+fn has_successful_result(input: &RouteInput, methods: &[RouteMethod]) -> bool {
+    for m in methods {
+        if route_with_method(&input, m).is_ok() {
+            return true
+        }
     }
+    return false;
 }
