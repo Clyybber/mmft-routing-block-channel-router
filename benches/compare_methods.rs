@@ -30,7 +30,7 @@ fn compute_metrics() {
         println!("{}: Started", group_name);
         let mut scores: HashMap<RouteMethod, Vec<f64>>= HashMap::new();
         if      group_name.ends_with("_AvsB") {
-            scores.insert(RouteMethod::SortByShortestBeeline, vec![]);
+            scores.insert(RouteMethod::SortByBeeline, vec![]);
             scores.insert(RouteMethod::SortByShortestRoute, vec![]);
         }
         else if group_name.ends_with("_BvsC") {
@@ -38,16 +38,16 @@ fn compute_metrics() {
             scores.insert(RouteMethod::ReSortByShortestRoute, vec![]);
         }
         else if group_name.ends_with("_AvsC") {
-            scores.insert(RouteMethod::SortByShortestBeeline, vec![]);
+            scores.insert(RouteMethod::SortByBeeline, vec![]);
             scores.insert(RouteMethod::ReSortByShortestRoute, vec![]);
         }
         else if group_name.ends_with("_AvsBvsC") {
-            scores.insert(RouteMethod::SortByShortestBeeline, vec![]);
+            scores.insert(RouteMethod::SortByBeeline, vec![]);
             scores.insert(RouteMethod::SortByShortestRoute, vec![]);
             scores.insert(RouteMethod::ReSortByShortestRoute, vec![]);
         }
         else {
-            scores.insert(RouteMethod::SortByShortestBeeline, vec![]);
+            scores.insert(RouteMethod::SortByBeeline, vec![]);
             scores.insert(RouteMethod::SortByShortestRoute, vec![]);
             scores.insert(RouteMethod::ReSortByShortestRoute, vec![]);
         }
@@ -102,7 +102,7 @@ fn compute_metrics() {
 
         // let (scores_before, scores_after) =
         //     if      group_name.ends_with("AvsB") {
-        //         (scores[&RouteMethod::SortByShortestBeeline].clone(),
+        //         (scores[&RouteMethod::SortByBeeline].clone(),
         //         scores[&RouteMethod::SortByShortestRoute].clone())
         //     }
         //     else if group_name.ends_with("BvsC") {
@@ -110,7 +110,7 @@ fn compute_metrics() {
         //         scores[&RouteMethod::ReSortByShortestRoute].clone())
         //     }
         //     else if group_name.ends_with("AvsC") {
-        //         (scores[&RouteMethod::SortByShortestBeeline].clone(),
+        //         (scores[&RouteMethod::SortByBeeline].clone(),
         //         scores[&RouteMethod::ReSortByShortestRoute].clone())
         //     }
         //     else {

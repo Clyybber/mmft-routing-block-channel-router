@@ -269,7 +269,7 @@ struct StarBranch {
 
 #[derive(PartialEq, Eq, Hash, Debug)]
 pub enum RouteMethod {
-    SortByShortestBeeline,
+    SortByBeeline,
     SortByShortestRoute,
     ReSortByShortestRoute,
 }
@@ -567,7 +567,7 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
         RouteMethod::SortByShortestRoute => {
             routing_connections = sort_by_route(routing_connections, &nodes);
         }
-        RouteMethod::SortByShortestBeeline | RouteMethod::ReSortByShortestRoute => {
+        RouteMethod::SortByBeeline | RouteMethod::ReSortByShortestRoute => {
             // No need to sort again for shortest beeline, and for ReSort, we sort in the loop anyways
         }
     }

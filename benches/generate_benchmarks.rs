@@ -640,10 +640,10 @@ fn generate_case_group_with_methods(group_name: &str, options: &RandomGeneration
 }
 
 fn generate_case_group(group_name: &str, options: &RandomGenerationOptions) {
-    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsB"), options, &[RouteMethod::SortByShortestBeeline, RouteMethod::SortByShortestRoute]);
+    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsB"), options, &[RouteMethod::SortByBeeline, RouteMethod::SortByShortestRoute]);
     generate_case_group_with_methods(&(group_name.to_owned() + "_BvsC"), options, &[RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]);
-    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsC"), options, &[RouteMethod::SortByShortestBeeline, RouteMethod::ReSortByShortestRoute]);
-    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsBvsC"), options, &[RouteMethod::SortByShortestBeeline, RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]);
+    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsC"), options, &[RouteMethod::SortByBeeline, RouteMethod::ReSortByShortestRoute]);
+    generate_case_group_with_methods(&(group_name.to_owned() + "_AvsBvsC"), options, &[RouteMethod::SortByBeeline, RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]);
 }
 
 fn write_to_files(path: &Path, cases: &Vec<(String, RouteInput)>) {
