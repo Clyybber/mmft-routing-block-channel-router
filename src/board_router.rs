@@ -248,17 +248,20 @@ pub fn compute_ports(
     return ComputePortsOutput { ports_x, ports_y };
 }
 
+#[derive(Debug)]
 enum RoutingConnection {
     PortToPort(PortToPort),
     StarBranch(StarBranch),
 }
 
+#[derive(Debug)]
 struct PortToPort {
     connection: ConnectionID,
     from_cell: (usize, usize),
     to_cell: (usize, usize),
 }
 
+#[derive(Debug)]
 // 2-port connections with a branch_port are also regarded as two StarBranch'es
 struct StarBranch {
     connection: ConnectionID,
@@ -503,6 +506,20 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
 */
     let mut succesful_routings = 0;
 
+    // for y in 0..cells_y {
+    //     for x in 0..cells_x {
+    //         let idx = x * cells_y + y;
+    //         if nodes[idx].connection.is_some() {
+    //             print!("o");
+    //         } else if nodes[idx].blocked {
+    //             print!("#");
+    //         } else {
+    //             print!(".");
+    //         }
+    //     }
+    //     println!("");
+    // }
+
     //pub struct ConflictSets { }
 
     #[inline]
@@ -548,15 +565,14 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
     let sort_by_route = |conns: Vec<RoutingConnection>, nodes: &[GridNode]| -> Vec<RoutingConnection> {
         let compute_route_length = |routing_connection: &RoutingConnection| -> f64 {
             match route_single_connection(routing_connection, cells_x, cells_y, &nodes, input) {
-                Some(path) => {
-                    let channel = to_channel(path, cells_y, cell_offset_x, cell_offset_y, cell_size);
-                    channel_length(&channel) // Maybe another useful metric would be the occupied/blocked nodes?
-                }
-                _ => 0.0 // 0.0 => fail early, f64::INFINITY => partial result will be more complete
+                // Maybe another useful metric would be the occupied/blocked nodes?
+                Some(path) => channel_length(&to_channel(path, cells_y, cell_offset_x, cell_offset_y, cell_size)),
+                _ => 0.0 // 0.0: fail early, f64::INFINITY: more complete partial results
             }
         };
         let mut with_metric: Vec<_> = conns.into_iter().map(|c| {
             let m = compute_route_length(&c);
+            //println!("{:?} ::M: {:?} ::Bee: {:?}", m, c, beeline_distance(&c));
             (c, m)
         }).collect();
         with_metric.sort_by(|(a, al), (b, bl)| cmp_connections(a, *al, b, *bl));
@@ -590,11 +606,27 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
                 // Block the cells of the resulting path so that no subsequent routings can interfere with it.
                 block_cells(&path, &mut nodes);
                 let channel = to_channel(path, cells_y, cell_offset_x, cell_offset_y, cell_size);
+                //println!("Length: {}", channel_length(&channel));
                 add_to_output(&routing_connection, channel, &mut output_connections);
                 succesful_routings += 1;
             }
             _ => { }
         }
+        // println!("After {:?}", routing_connection);
+        // for y in 0..cells_y {
+        //     for x in 0..cells_x {
+        //         let idx = x * cells_y + y;
+        //         if nodes[idx].connection.is_some() {
+        //             print!("o");
+        //         } else if nodes[idx].blocked {
+        //             print!("#");
+        //         } else {
+        //             print!(".");
+        //         }
+        //     }
+        //     println!("");
+        // }
+
     }
 
     let output = BoardRouterOutputBoard {

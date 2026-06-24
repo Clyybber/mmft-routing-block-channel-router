@@ -5,13 +5,13 @@ use std::{
 
 use clap::Parser;
 use mmft_board_router::{
-    board_router::{route, BoardRouterOutputError},
+    board_router::{route_with_method, BoardRouterOutputError},
     dxf::{generate_svg, GenerateSVGInput, GenerateSVGOutput},
     utils::read_input_from_file,
 };
 use walkdir::WalkDir;
 
-const DIR: &str = "./benches/cases";
+const DIR: &str = "./benches/cases/Contrastive";
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -40,28 +40,36 @@ fn main() {
         }
     }
 }
-
+use mmft_board_router::board_router::RouteMethod;
 fn print_benchmark_for_file(file_name: &str) {
     let file = Path::new(&file_name);
     let input = match read_input_from_file(file) {
         Ok(r) => r,
         Err(e) => {println!("{:?}", e); return},
     };
-    let result = route(&input);
-    let connections = match result {
-        Ok(r) => r,
-        Err(BoardRouterOutputError::PartialResult(r)) => r,
-        _ => panic!("No result"),
-    };
-    let GenerateSVGOutput(svg) = generate_svg(GenerateSVGInput {
-        connections,
-        board_width: input.board_width,
-        board_height: input.board_height,
-        channel_width: input.channel_width,
-        channel_cap: mmft_board_router::dxf::ChannelCap::Butt,
-        port_diameter: Some(input.port_diameter)
-    });
-    let mut svg_file_name = PathBuf::from(file);
-    svg_file_name.set_extension("svg");
-    fs::write(svg_file_name, svg).expect("Could not write SVG to file");
+    for method in &[RouteMethod::SortByBeeline, RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute] {
+        println!("{:?}", method);
+        let result = route_with_method(&input, method);
+        let connections = match result {
+            Ok(r) => r,
+            Err(BoardRouterOutputError::PartialResult(r)) => {println!("partial"); r},
+            _ => panic!("No result"),
+        };
+        let GenerateSVGOutput(svg) = generate_svg(GenerateSVGInput {
+            connections,
+            board_width: input.board_width,
+            board_height: input.board_height,
+            channel_width: input.channel_width,
+            channel_cap: mmft_board_router::dxf::ChannelCap::Butt,
+            port_diameter: Some(input.port_diameter)
+        });
+        let mut svg_file_name = PathBuf::from(file);
+        svg_file_name.set_file_name(format!(
+            "{}_{}.svg",
+            file.file_stem().unwrap().to_str().unwrap(),
+            format!("{:?}", method)
+        ));
+        svg_file_name.set_extension("svg");
+        fs::write(svg_file_name, svg).expect("Could not write SVG to file");
+    }
 }

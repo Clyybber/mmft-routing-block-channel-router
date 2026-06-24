@@ -3,7 +3,7 @@ use walkdir::WalkDir;
 use std::collections::HashMap;
 
 const DIR: &str = "./benches/cases/";
-const ONLY_GROUPS: [&str; 0] = [];//"00_Unbiased01_30x15_10_0.4_R", "00_Unbiased02_30x15_10_0.4_O"];
+const ONLY_GROUPS: [&str; 0] = [];//["01_30x15_10_0.4_R_AvsB"];//"00_Unbiased01_30x15_10_0.4_R", "00_Unbiased02_30x15_10_0.4_O"];
 
 fn compute_metrics() {
     let walker = WalkDir::new(DIR)
@@ -95,30 +95,37 @@ fn compute_metrics() {
         let mut message = format!("{}: ", group_name);
         for (k, val) in &scores {
             let success_count = val.iter().filter(|s| s.is_finite()).count();
-            let avg = val.iter().sum::<f64>() / val.len() as f64;
+            // This average is not! comparable against other methods as it only considers successes in the respective method
+            let avg = val.iter().filter(|s| s.is_finite()).sum::<f64>() / success_count as f64;
             message += &format!("[{:?}: {} ::: {}] ", k, success_count, avg);
         }
         println!("{}", message);
 
-        // let (scores_before, scores_after) =
-        //     if      group_name.ends_with("AvsB") {
-        //         (scores[&RouteMethod::SortByBeeline].clone(),
-        //         scores[&RouteMethod::SortByShortestRoute].clone())
-        //     }
-        //     else if group_name.ends_with("BvsC") {
-        //         (scores[&RouteMethod::SortByShortestRoute].clone(),
-        //         scores[&RouteMethod::ReSortByShortestRoute].clone())
-        //     }
-        //     else if group_name.ends_with("AvsC") {
-        //         (scores[&RouteMethod::SortByBeeline].clone(),
-        //         scores[&RouteMethod::ReSortByShortestRoute].clone())
-        //     }
-        //     else {
-        //         continue;
-        //     };
-        // let deltas: Vec<_> = scores_before.into_iter().zip(scores_after).map(|(a, b)| a - b).filter(|s| s.is_finite()).collect();
-        // let avg = deltas.iter().sum::<f64>() / deltas.len() as f64;
-        // println!("Avg improvement: {}", avg);
+        let (scores_before, scores_after) =
+            if      group_name.ends_with("_AvsB") {
+                (scores[&RouteMethod::SortByBeeline].clone(),
+                scores[&RouteMethod::SortByShortestRoute].clone())
+            }
+            else if group_name.ends_with("_BvsC") {
+                (scores[&RouteMethod::SortByShortestRoute].clone(),
+                scores[&RouteMethod::ReSortByShortestRoute].clone())
+            }
+            else if group_name.ends_with("_AvsC") {
+                (scores[&RouteMethod::SortByBeeline].clone(),
+                scores[&RouteMethod::ReSortByShortestRoute].clone())
+            }
+            else {
+                let a = scores[&RouteMethod::SortByBeeline].clone();
+                let b = scores[&RouteMethod::SortByShortestRoute].clone();
+                let c = scores[&RouteMethod::ReSortByShortestRoute].clone();
+                let count = a.into_iter().zip(b).zip(c).filter(|((a, b), c)| a.is_finite() && b.is_finite() && c.is_finite()).count();
+                println!("Common success case count: {}", count);
+                continue;
+            };
+        let deltas: Vec<_> = scores_before.into_iter().zip(scores_after).map(|(a, b)| b - a).filter(|s| s.is_finite()).collect();
+        let count = deltas.len();
+        let avg = deltas.iter().sum::<f64>() / deltas.len() as f64;
+        println!("Avg improvement on {} common success cases: {}", count, avg);
     }
 }
 

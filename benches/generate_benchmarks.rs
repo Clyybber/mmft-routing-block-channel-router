@@ -40,6 +40,8 @@ fn main() {
     //set18(250, false);
     //set19(250, false);
     //set20(250, false);
+
+    setContrastive(10, true);
 }
 
 fn generate_benchmarks() {
@@ -633,7 +635,7 @@ fn set20(cases: usize, silent: bool) {
 fn generate_case_group_with_methods(group_name: &str, options: &RandomGenerationOptions, methods: &[RouteMethod]) {
     println!("{}",group_name);
     let cases_path = Path::new(DIR);
-    let case_batch = random_cases(options, methods);
+    let case_batch = random_cases(options, methods, false); // One succesful method suffices
     let case_batch_path = cases_path.join(group_name);
     let _ = fs::create_dir_all(&case_batch_path);
     write_to_files(&case_batch_path, &case_batch);
@@ -644,6 +646,119 @@ fn generate_case_group(group_name: &str, options: &RandomGenerationOptions) {
     generate_case_group_with_methods(&(group_name.to_owned() + "_BvsC"), options, &[RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]);
     generate_case_group_with_methods(&(group_name.to_owned() + "_AvsC"), options, &[RouteMethod::SortByBeeline, RouteMethod::ReSortByShortestRoute]);
     generate_case_group_with_methods(&(group_name.to_owned() + "_AvsBvsC"), options, &[RouteMethod::SortByBeeline, RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]);
+}
+
+// Return all cases where a single connection is perturbed by 1 unit in x or y direction from the input
+fn perturbedConnections(input: &RouteInput) -> Vec<RouteInput> {
+    let mut perturbed_cases = Vec::new();
+
+    let ComputePortsOutput { ports_x, ports_y } = compute_ports(ComputePortsInput {
+        board_width: input.board_width,
+        board_height: input.board_height,
+        pitch: input.pitch,
+        pitch_offset_x: input.pitch_offset_x,
+        pitch_offset_y: input.pitch_offset_y,
+    });
+
+    for (conn_idx, connection) in input.connections.iter().enumerate() {
+        for (port_idx, port) in connection.ports.iter().enumerate() {
+            let directions = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)];
+            for (dx, dy) in directions.iter() {
+                let mut new_input = input.clone();
+                let mut new_connection = connection.clone();
+                let mut new_port = *port;
+                let new_x = (new_port.0 as i32 + dx) as usize;
+                let new_y = (new_port.1 as i32 + dy) as usize;
+                // Ensure the new port is within bounds
+                if new_x < ports_x && new_y < ports_y {
+                    new_port.0 = new_x;
+                    new_port.1 = new_y;
+                    new_connection.ports[port_idx] = new_port;
+                    new_input.connections[conn_idx] = new_connection;
+                    perturbed_cases.push(new_input);
+                }
+            }
+        }
+    }
+
+    perturbed_cases
+}
+
+fn generate_case_group2(group_name: &str, options: &RandomGenerationOptions) {
+    println!("{}",group_name);
+    let cases_path = Path::new(DIR);
+    let case_batch = random_cases(options, &[RouteMethod::SortByBeeline, RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute], true); // All methods should succeed
+
+    // Perturb so that SortByBeeline doesn't pass
+    let mut cases_that_pass1: Vec<(usize, RouteInput)> = Vec::new();
+    for (i, (_, case_data)) in case_batch.iter().enumerate() {
+        // Generate perturbed cases until the condition is met
+        for input in perturbedConnections(&case_data) {
+            if !has_successful_result(&input, &[RouteMethod::SortByBeeline]) &&
+               all_successful_result(&input, &[RouteMethod::SortByShortestRoute, RouteMethod::ReSortByShortestRoute]) {
+                cases_that_pass1.push((i, input));
+            }
+        }
+    }
+
+    // Perturb so that neither SortByBeeline nor SortByShortestRoute passes
+    let mut cases_that_pass2: Vec<(usize, RouteInput)> = Vec::new();
+    for (i, (_, case_data)) in cases_that_pass1.iter().enumerate() {
+        // Generate perturbed cases until the condition is met
+        for input in perturbedConnections(&case_data) {
+            if !has_successful_result(&input, &[RouteMethod::SortByBeeline, RouteMethod::SortByShortestRoute]) &&
+               all_successful_result(&input, &[RouteMethod::ReSortByShortestRoute]) {
+                cases_that_pass2.push((i, input));
+            }
+        }
+    }
+
+    let mut final_cases: Vec<(String, RouteInput)> = Vec::new();
+    if cases_that_pass2.len() == 0 {
+        println!("No cases found that satisfy the contrastive conditions.");
+        return;
+    } else {
+        println!("Found {} cases that satisfy the contrastive conditions.", cases_that_pass2.len());
+        for (i, (parent_idx, case_data)) in cases_that_pass2.into_iter().enumerate() {
+            let parent = &cases_that_pass1[parent_idx];
+            let original = &case_batch[parent.0];
+            let case_name = original.0.clone();
+            final_cases.push((case_name.clone(),                                           original.1.clone()));
+            final_cases.push((case_name.clone() + "_" + &parent_idx.to_string(),            parent.1.clone()));
+            final_cases.push((case_name.clone() + "_" + &parent_idx.to_string() + "_" + &i.to_string(), case_data));
+            println!("Generated contrastive case set for {}", case_name);
+        }
+    }
+
+    let case_batch_path = cases_path.join(group_name);
+    let _ = fs::create_dir_all(&case_batch_path);
+    write_to_files(&case_batch_path, &final_cases);
+}
+
+fn setContrastive(cases: usize, silent: bool) {
+    generate_case_group2(
+        "Contrastive",
+        &RandomGenerationOptions {
+            n_cases: 10,
+            n_connections: 5,
+            connections_3_share: 0.1,
+            connections_4_share: 0.1,
+            max_relative_distance_x: 0.5,
+            max_relative_distance_y: 0.5,
+            use_incremental: true,
+            silent,
+
+            board_width: 15.0,
+            board_height: 12.0,
+            channel_width: 0.4,
+            channel_spacing: 0.4,
+            pitch: 1.5,
+            pitch_offset_x: 3.,
+            pitch_offset_y: 3.,
+            port_diameter: 0.5,
+            layout: Layout::Rectilinear,
+        },
+    )
 }
 
 fn write_to_files(path: &Path, cases: &Vec<(String, RouteInput)>) {
@@ -795,7 +910,7 @@ struct RandomGenerationOptions {
     layout: Layout,
 }
 
-fn random_cases(options: &RandomGenerationOptions, methods: &[RouteMethod]) -> Vec<(String, RouteInput)> {
+fn random_cases(options: &RandomGenerationOptions, methods: &[RouteMethod], require_success_all: bool) -> Vec<(String, RouteInput)> {
     let &RandomGenerationOptions {
         n_connections,
         n_cases,
@@ -838,6 +953,8 @@ fn random_cases(options: &RandomGenerationOptions, methods: &[RouteMethod]) -> V
 
     let mut cases = Vec::new();
 
+    let success_check = if require_success_all { all_successful_result }
+                        else { has_successful_result };
     for i in 0..usize::MAX {
         if !silent {
             if i > 0 {
@@ -855,7 +972,7 @@ fn random_cases(options: &RandomGenerationOptions, methods: &[RouteMethod]) -> V
             let r = random_port_connections_incremental(
                 &options,
                 |connections| {
-                    has_successful_result(&RouteInput {
+                    success_check(&RouteInput {
                         board_width,
                         board_height,
                         pitch,
@@ -893,7 +1010,7 @@ fn random_cases(options: &RandomGenerationOptions, methods: &[RouteMethod]) -> V
             connections,
         };
 
-        if has_successful_result(&input, methods) {
+        if success_check(&input, methods) {
             cases.push((nanoid!(), input));
         }
 
@@ -912,8 +1029,17 @@ fn random_cases(options: &RandomGenerationOptions, methods: &[RouteMethod]) -> V
 fn has_successful_result(input: &RouteInput, methods: &[RouteMethod]) -> bool {
     for m in methods {
         if route_with_method(&input, m).is_ok() {
-            return true
+            return true;
         }
     }
     return false;
+}
+
+fn all_successful_result(input: &RouteInput, methods: &[RouteMethod]) -> bool {
+    for m in methods {
+        if route_with_method(&input, m).is_err() {
+            return false;
+        }
+    }
+    return true;
 }
