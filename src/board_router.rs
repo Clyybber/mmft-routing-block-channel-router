@@ -3,12 +3,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet, VecDeque},
+    iter::zip,
 };
 
 use crate::graph_search::{a_star, AStarNode};
+use crate::desired_star::{desired_star, DStarNode};
 
 /*
-use web_sys::console;
 use rand::Rng;
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
@@ -36,7 +37,8 @@ pub type RouteInputConnections = Vec<RouteInputConnection>;
 pub struct RouteInputConnection {
     pub id: ConnectionID, 
     pub ports: Vec<Port>,
-    pub branch_port: Option<Port>
+    pub branch_port: Option<Port>,
+    pub desired_length: Option<f64>
 }
 pub type Port = (usize, usize);
 
@@ -259,6 +261,7 @@ struct PortToPort {
     connection: ConnectionID,
     from_cell: (usize, usize),
     to_cell: (usize, usize),
+    desired_length: Option<f64>
 }
 
 #[derive(Debug)]
@@ -277,7 +280,18 @@ pub enum RouteMethod {
     ReSortByShortestRoute,
 }
 
+use web_sys::console;
+macro_rules! wasm_print {
+    ($($arg:tt)*) => {{
+        // Build a String using Rust formatting
+        let msg = format!($($arg)*);
+        // Log to the browser console
+        console::log_1(&msg.into());
+    }};
+}
+
 pub fn route(input: &RouteInput) -> BoardRouterOutput {
+    //wasm_print!("{:?}", input);
     route_with_method(input, &RouteMethod::SortByShortestRoute)
 }
 
@@ -403,7 +417,7 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
     let mut join_nodes = HashMap::<ConnectionID, (usize, usize)>::new();
 
     for input_connection in input_connections.iter() {
-        let RouteInputConnection { id: c_id, ports, branch_port } = input_connection;
+        let RouteInputConnection { id: c_id, ports, branch_port, .. } = input_connection;
         if ports.len() > 2 {
             // there are more than 2 nodes connected, so we connect them in a star like structure
             // define the center node
@@ -428,9 +442,10 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
         }
     }
 
+    // Translate input routing connections into internal routing connection structs:
     let mut routing_connections = Vec::new();
     for input_connection in input_connections.iter() {
-        let RouteInputConnection { id: c_id, ports, .. } = input_connection;
+        let RouteInputConnection { id: c_id, ports, desired_length, .. } = input_connection;
         if ports.len() == 2 {
             if join_nodes.contains_key(c_id) {
                 routing_connections.push(RoutingConnection::StarBranch(StarBranch {
@@ -451,9 +466,13 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
                     connection: *c_id,
                     from_cell: port_cell(&ports[0]),
                     to_cell: port_cell(&ports[1]),
+                    desired_length: *desired_length //Some(16.0 * cell_size) // TODO: scale or not scale?
                 }));
             }
         } else if ports.len() > 2 {
+            // TODO: Star topology without specified branching point,
+            // rest of the code doesn't really handle them and skips them,
+            // so why even add them here?
             for port in ports.iter() {
                 routing_connections.push(RoutingConnection::StarBranch(StarBranch {
                     connection: *c_id,
@@ -535,48 +554,91 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
         return f64::hypot(cdx as f64, cdy as f64);
     }
 
-    // Sorts connections by multi-connections and a provided metric, ascending
-    fn cmp_connections(a: &RoutingConnection, metric_a: f64, b: &RoutingConnection, metric_b: f64) -> Ordering {
+    // Sorts connections coarsely by multi-connections
+    fn cmp_connections_coarse(a: &RoutingConnection, b: &RoutingConnection) -> Ordering {
         match (a, b) {
-            (RoutingConnection::PortToPort(_), RoutingConnection::PortToPort(_)) => {
-                return f64::partial_cmp(&metric_a, &metric_b).unwrap();
-            }
-            (RoutingConnection::PortToPort(_), RoutingConnection::StarBranch(_)) => { return Ordering::Greater }
-            (RoutingConnection::StarBranch(_), RoutingConnection::PortToPort(_)) => { return Ordering::Less }
-            (RoutingConnection::StarBranch(a_star_branch), RoutingConnection::StarBranch(b_star_branch)) => {
-                let cmp_num_branches = usize::cmp(&a_star_branch.num_branches, &b_star_branch.num_branches);
-                match cmp_num_branches {
-                    Ordering::Equal => {
-                        if a_star_branch.from_cell.is_none() || b_star_branch.from_cell.is_none() {
-                            return Ordering::Equal; // Don't care
-                        }
-                        return f64::partial_cmp(&metric_a, &metric_b).unwrap();
-                    }
-                    o => return o,
-                }
-            }
+            (RoutingConnection::PortToPort(_), RoutingConnection::PortToPort(_)) => Ordering::Equal,
+            (RoutingConnection::PortToPort(_), RoutingConnection::StarBranch(_)) => Ordering::Greater, // TODO: should star branches really be routed BEFORE p2p ???
+            (RoutingConnection::StarBranch(_), RoutingConnection::PortToPort(_)) => Ordering::Less,
+            (RoutingConnection::StarBranch(a_star_branch), RoutingConnection::StarBranch(b_star_branch)) => usize::cmp(&a_star_branch.num_branches, &b_star_branch.num_branches)
+        }
+    }
+    // Puts detours last
+    fn cmp_connections_detour(a: &RoutingConnection, b: &RoutingConnection) -> Ordering {
+        match (has_desired_length(a), has_desired_length(b)) {
+            (false, true) => Ordering::Less,
+            (true ,false) => Ordering::Greater,
+            _ => Ordering::Equal,
         }
     }
 
     // Sort connections by multi-connections and the beeline/direct distance, ascending
     // Even when using other methods/metrics, sort by beeline distance first to serve as tie-breaker:
-    routing_connections.sort_by(|a, b| cmp_connections(a, beeline_distance(a), b, beeline_distance(b)));
+    // Using stable sorting we can divide the sorting into stages:
+    // First sort by beeline distance (weakest metric)
+    // Then sort by routed distance/desired length
+    // Then finally sort everything by multi-connectionality (strongest metric)
+    // Then finally sort everything by detourness (detours go last)
 
-    let sort_by_route = |conns: Vec<RoutingConnection>, nodes: &[GridNode]| -> Vec<RoutingConnection> {
-        let compute_route_length = |routing_connection: &RoutingConnection| -> f64 {
-            match route_single_connection(routing_connection, cells_x, cells_y, &nodes, input) {
-                // Maybe another useful metric would be the occupied/blocked nodes?
-                Some(path) => channel_length(&to_channel(path, cells_y, cell_offset_x, cell_offset_y, cell_size)),
-                _ => 0.0 // 0.0: fail early, f64::INFINITY: more complete partial results
-            }
-        };
-        let mut with_metric: Vec<_> = conns.into_iter().map(|c| {
-            let m = compute_route_length(&c);
-            //println!("{:?} ::M: {:?} ::Bee: {:?}", m, c, beeline_distance(&c));
-            (c, m)
+    routing_connections.sort_by(|a, b| f64::partial_cmp(&beeline_distance(a), &beeline_distance(b)).unwrap());
+    routing_connections.sort_by(cmp_connections_coarse);
+
+    let mut cost_map = vec![0.0; cells_x * cells_y];
+    let mut empty_cost_map = vec![0.0; cells_x * cells_y]; // So that detour cost map additions don't influence each others routing TODO: Alternatively let them influence each other
+    // PRELIMINARY ROUTING PHASE: this apparently needs a mut annotation to mutate the cost_map
+    let mut sort_by_route = |conns: Vec<RoutingConnection>, nodes: &[GridNode]| -> Vec<RoutingConnection> {
+
+        // Either route single connection as short as possible and then check desired length against it
+        // or route with desired length from the start. Here we try the former:
+        let with_preliminary: Vec<_> = conns.iter().map(|c| route_single_connection(&c, cells_x, cells_y, &nodes, input, true, &empty_cost_map) ).collect();
+
+        // Calculate route lengths and remove desired_length if no actual detour
+        let mut with_metric: Vec<_> = zip(conns, with_preliminary).map(|(routing_connection, routed_channel)| {
+            if let Some(path) = routed_channel {
+                // Maybe another useful metric would be the occupied/blocked nodes? This would be roughly proportional to channel length (this metric)
+                // but for detours we could add a scaling factor instead of doing all detours at last? But then detours aren't constrained to their potentially
+                // enclosed space anymore. Maybe this scaling factor only for sorting the detours themselves? But then the detour length instead of that factor seems better
+                // and is what is currently done.
+                let lower_bound = channel_length(&to_channel(&path, cells_y, cell_offset_x, cell_offset_y, cell_size));
+                if let Some(desired) = get_desired_length(&routing_connection) {
+                    if desired < lower_bound {
+                        println!("Warning: Desired length impossible {} < {}", desired, lower_bound);
+                        // Not really a request for a detour, so we remove desired_length. TODO: maybe just use an additional bool metric?
+                        let mut routing_connection_adapted = routing_connection;
+                        rem_desired_length(&mut routing_connection_adapted);
+                        return (routing_connection_adapted, lower_bound);
+                    } else {
+                        // Add the shortest path widened by the ratio of desired/shortest length to the cost map to incentivize leaving space
+                        // for possibly required meanderings TODO: During routing of the detour, shouldn't the cost map exclude the own path?
+                        add_path_to_cost_map(&path, &mut cost_map, cells_x, cells_y, desired / lower_bound); // TODO: check scaling
+
+                        for y in 0..cells_y {
+                            for x in 0..cells_x {
+                                let idx = x * cells_y + y;
+                                if true { print!("{:2.0}", cost_map[idx]); } else
+                                if nodes[idx].connection.is_some() {
+                                    print!("o");
+                                } else if nodes[idx].blocked {
+                                    print!("#");
+                                } else {
+                                    print!(".");
+                                }
+                            }
+                            println!("");
+                        }
+
+                        return (routing_connection, desired);
+                    }
+                } else { return (routing_connection, lower_bound); }
+            } else { return (routing_connection, 0.0); } // 0.0: fail early, f64::INFINITY: more complete partial results
         }).collect();
-        with_metric.sort_by(|(a, al), (b, bl)| cmp_connections(a, *al, b, *bl));
-        return with_metric.into_iter().map(|(conn, _)| conn).collect();
+
+        with_metric.sort_by(|(_, al), (_, bl)| f64::partial_cmp(al, bl).unwrap());
+        let mut result: Vec<_> = with_metric.into_iter().map(|(conn, _)| conn).collect();
+        // The other sorts are also here so we don't have to call them manually for resorting
+        result.sort_by(cmp_connections_coarse);
+        result.sort_by(cmp_connections_detour);
+        return result;
     };
 
     match method {
@@ -594,38 +656,45 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
         match method {
             RouteMethod::ReSortByShortestRoute => {
                 let remaining_connections: Vec<_> = routing_connections.drain(i..).collect();
-                routing_connections.extend( sort_by_route(remaining_connections, &nodes) );
+                // TODO: Commented out for now as it influences cost map routing_connections.extend( sort_by_route(remaining_connections, &nodes) );
             }
             _ => {}
         }
 
         let routing_connection = &routing_connections[i];
-        let result = route_single_connection(&routing_connection, cells_x, cells_y, &nodes, input);
-        match result {
-            Some(path) => {
-                // Block the cells of the resulting path so that no subsequent routings can interfere with it.
+        let result = route_single_connection(&routing_connection, cells_x, cells_y, &nodes, input, false, &cost_map);
+        println!("Result {:?}", result);
+        if let Some(path) = result {
+            // Block the cells of the resulting path so that no subsequent routings can interfere with it.
+            // block_cells_wide has been subsumed by cost_map approach
+            /* if has_desired_length(routing_connection) {
+                block_cells_wide(&path, &mut nodes, cells_x, cells_y, 1); // Block wide path to make space for potential meanderings
+            } else */
+            {
                 block_cells(&path, &mut nodes);
-                let channel = to_channel(path, cells_y, cell_offset_x, cell_offset_y, cell_size);
-                //println!("Length: {}", channel_length(&channel));
-                add_to_output(&routing_connection, channel, &mut output_connections);
-                succesful_routings += 1;
             }
-            _ => { }
+            let channel = to_channel(&path, cells_y, cell_offset_x, cell_offset_y, cell_size);
+            println!("Result Channel {:?}", channel);
+            //println!("Length: {}", channel_length(&channel));
+            println!("DEBUG: Desired length  {:?} and {}", get_desired_length(routing_connection), channel_length(&channel));
+            add_to_output(&routing_connection, channel, &mut output_connections);
+            succesful_routings += 1;
         }
-        // println!("After {:?}", routing_connection);
-        // for y in 0..cells_y {
-        //     for x in 0..cells_x {
-        //         let idx = x * cells_y + y;
-        //         if nodes[idx].connection.is_some() {
-        //             print!("o");
-        //         } else if nodes[idx].blocked {
-        //             print!("#");
-        //         } else {
-        //             print!(".");
-        //         }
-        //     }
-        //     println!("");
-        // }
+        println!("After {:?}", routing_connection);
+        for y in 0..cells_y {
+            for x in 0..cells_x {
+                let idx = x * cells_y + y;
+                //if true { print!("{:2}", idx); } else
+                if nodes[idx].connection.is_some() {
+                    print!("o");
+                } else if nodes[idx].blocked {
+                    print!("#");
+                } else {
+                    print!(".");
+                }
+            }
+            println!("");
+        }
 
     }
 
@@ -645,7 +714,7 @@ pub fn route_with_method(input: &RouteInput, method: &RouteMethod) -> BoardRoute
 
 fn route_single_connection(
     routing_connection: &RoutingConnection, cells_x: usize, cells_y: usize, nodes: &[GridNode],
-    input: &RouteInput) -> Option<VecDeque<(usize, Option<usize>)>>
+    input: &RouteInput, ignore_desired_length: bool, cost_map: &[f64]) -> Option<VecDeque<(usize, Option<usize>)>>
 {
     let (c_id, ax, ay, bx, by);
 
@@ -671,10 +740,10 @@ fn route_single_connection(
     let (target_node_ix, target_node_iy) = (bx, by);
 
     // Setup successor cell functions for rectilinear, octilinear, etc; Since they capture some variables (e.g., cells_x/y), they need to be defined here.
-    let rectilinear = |a: &AStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> {
-        let current = a.node.0;
+    let rectilinear = |a_node: &(usize, Option<usize>)| -> Vec<((usize, Option<usize>), f64)> {
+        let current = a_node.0;
         let (nix, niy) = (current / cells_y, current % cells_y);
-        let options = match a.node.1 {
+        let options = match a_node.1 {
             Some(previous) => {
                 let (pix, piy) = (previous / cells_y, previous % cells_y);
                 if pix < nix {
@@ -729,7 +798,8 @@ fn route_single_connection(
                                 return None;
                             }
                         }
-                        Some(((cell_id, Some(current)), c))
+                        // Add the cost map factor:
+                        Some(((cell_id, Some(current)), c + cost_map[cell_id]))
                     }
                     _ => None,
                 }
@@ -737,10 +807,10 @@ fn route_single_connection(
             .collect()
     };
 
-    let octilinear = |a: &AStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> {
-        let current = a.node.0;
+    let octilinear = |a_node: &(usize, Option<usize>)| -> Vec<((usize, Option<usize>), f64)> {
+        let current = a_node.0;
         let (nix, niy) = (current / cells_y, current % cells_y);
-        let options = match a.node.1 {
+        let options = match a_node.1 {
             Some(previous) => {
                 let (pix, piy) = (previous / cells_y, previous % cells_y);
                 if pix < nix {
@@ -850,7 +920,8 @@ fn route_single_connection(
                                 }
                             }
                         }
-                        Some(((cell_id, Some(current)), c))
+                        // Add the cost map factor:
+                        Some(((cell_id, Some(current)), c + cost_map[cell_id]))
                     }
                     _ => None,
                 }
@@ -858,23 +929,73 @@ fn route_single_connection(
             .collect()
     };
 
-    // Set successor function depending on input layout
-    let successors: &dyn Fn(&AStarNode<(usize, Option<usize>)>) -> Vec<((usize, Option<usize>), f64)> = match input.layout {
-        Layout::Rectilinear => &rectilinear,
-        Layout::Octilinear => &octilinear,
+    let recti_with_dir = |a: &DStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> {
+        let (curr, prev) = a.node;
+        let inner_result = rectilinear(&(curr, prev));
+        return inner_result.into_iter()
+            .filter_map(|((new, curr2), c)| -> Option<((usize, Option<usize>), f64)> { // TODO: replace with map
+                 assert!(Some(curr) == curr2);
+                 match prev {
+                     Some(prev) => {
+                         let (cx, cy) = ((curr / cells_y) as isize, (curr % cells_y) as isize);
+                         let (px, py) = ((prev / cells_y) as isize, (prev % cells_y) as isize);
+                         let (nx, ny) = ((new  / cells_y) as isize, (new  % cells_y) as isize);
+                         let pc = (cx - px, cy - py);
+                         let cn = (nx - cx, ny - cy);
+                         if pc == cn {
+                             return Some( ((new, Some(curr)), c) );
+                         } else {
+                             // Change in direction, TODO: Currently inactive as we have two options:
+                             // either treat the cost as not desired length but desired resistance and estimate the resistance increase incurred by a turn
+                             // or make the cost a struct consisting of length and turns with length reductions taking priority.
+                             // TODO: Also give 45-degree turns in octilinear a lesser increase
+                             return Some( ((new, Some(curr)), c + 0.0) );
+                         }
+                     },
+                     None => { return Some( ((new, Some(curr)), c) ); }
+                 }
+
+            })
+            .collect()
     };
+    // Set successor function depending on input layout
+    let successors: &dyn Fn(&DStarNode<(usize, Option<usize>)>) -> Vec<((usize, Option<usize>), f64)> = match input.layout {
+        Layout::Rectilinear => &recti_with_dir, //& |a: &DStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> { return rectilinear(&a.node) },
+        Layout::Octilinear => & |a: &DStarNode<(usize, Option<usize>)>| -> Vec<((usize, Option<usize>), f64)> { return octilinear(&a.node) },
+    };
+
 
     let is_target = |n: &(usize, Option<usize>)| -> bool { n.0 == target_node_id };
 
     // Set euclidean distance as heuristic
-    let heuristic = |i: &(usize, Option<usize>)| -> f64 {
-        let (nix, niy) = (i.0 / cells_y, i.0 % cells_y);
-        let dx = nix.abs_diff(target_node_ix);
-        let dy = niy.abs_diff(target_node_iy);
-        f64::hypot(dx as f64, dy as f64)
+    let heuristic: &dyn Fn(&(usize, Option<usize>)) -> f64 = match input.layout {
+        Layout::Rectilinear => & |i: &(usize, Option<usize>)| -> f64 {
+            // Manhatton distance
+            let (nix, niy) = (i.0 / cells_y, i.0 % cells_y);
+            let dx = nix.abs_diff(target_node_ix);
+            let dy = niy.abs_diff(target_node_iy);
+            (dx + dy) as f64
+        },
+        Layout::Octilinear => & |i: &(usize, Option<usize>)| -> f64 {
+            // https://theory.stanford.edu/~amitp/GameProgramming/Heuristics.html#diagonal-distance
+            // R is the rectilinear cost, D is the diagonal cost (chebyshev distance: R=D)
+            let (R, D) = (1.0, f64::consts::SQRT_2);
+            let (nix, niy) = (i.0 / cells_y, i.0 % cells_y);
+            let dx = nix.abs_diff(target_node_ix) as f64;
+            let dy = niy.abs_diff(target_node_iy) as f64;
+            return R * f64::max(dx, dy) + (D - R) * f64::min(dx, dy);
+            // === R * (dx + dy) + (D - 2.0 * R) * f64::min(dx, dy);
+        },
+        _ => & |i: &(usize, Option<usize>)| -> f64 {
+            // Euclidean is a good fallback
+            let (nix, niy) = (i.0 / cells_y, i.0 % cells_y);
+            let dx = nix.abs_diff(target_node_ix);
+            let dy = niy.abs_diff(target_node_iy);
+            f64::hypot(dx as f64, dy as f64)
+        }
     };
 
-    return a_star(
+    return desired_star(
         if !nodes[start_node_id].blocked || (nodes[start_node_id].connection.is_some() && nodes[start_node_id].connection.unwrap() == c_id) {
             Vec::from([(start_node_id, None)])
         } else {
@@ -884,6 +1005,7 @@ fn route_single_connection(
         &successors,
         &is_target,
         None,
+        if ignore_desired_length { None } else { get_desired_length(routing_connection) } //TODO: desired length as param instead of this bool?
     );
 }
 
@@ -895,6 +1017,36 @@ pub fn channel_length(channel: &Channel) -> f64 {
 }
 
 #[inline]
+// Converts a length in internal/discrete board units to real length
+pub fn scale_length(length: f64, cell_size: f64) -> f64 {
+    length * cell_size
+}
+
+#[inline]
+pub fn has_desired_length(c: &RoutingConnection) -> bool {
+    match &c {
+        RoutingConnection::PortToPort(port_to_port) => port_to_port.desired_length.is_some(),
+        RoutingConnection::StarBranch(star_branch) => false
+    }
+}
+
+#[inline]
+pub fn get_desired_length(c: &RoutingConnection) -> Option<f64> {
+    match &c {
+        RoutingConnection::PortToPort(port_to_port) => port_to_port.desired_length,
+        RoutingConnection::StarBranch(star_branch) => None
+    }
+}
+
+#[inline]
+pub fn rem_desired_length(c: &mut RoutingConnection) {
+    match c {
+        RoutingConnection::PortToPort(ref mut port_to_port) => { port_to_port.desired_length = None; }
+        RoutingConnection::StarBranch(star_branch) => {}
+    }
+}
+
+#[inline]
 fn block_cells(path: &VecDeque<(usize, Option<usize>)>, nodes: &mut [GridNode]) {
     // Block the cells of the resulting path so that no subsequent routings can interfere with it.
     for n in path.into_iter() {
@@ -903,8 +1055,66 @@ fn block_cells(path: &VecDeque<(usize, Option<usize>)>, nodes: &mut [GridNode]) 
 }
 
 #[inline]
-fn to_channel(path: VecDeque<(usize, Option<usize>)>, cells_y: usize, cell_offset_x: f64, cell_offset_y: f64, cell_size: f64) -> Channel {
-    path.into_iter()
+fn block_cells_wide(path: &VecDeque<(usize, Option<usize>)>, nodes: &mut [GridNode], cells_x: usize, cells_y: usize, radius: usize) {
+    // Block the cells of the resulting path so that no subsequent routings can interfere with it.
+    for n in path.into_iter() {
+        let (n0ix, n0iy) = (n.0 / cells_y , n.0 % cells_y);
+        for ox in n0ix.saturating_sub(radius)..=usize::min(n0ix+radius,cells_x-1) {
+        for oy in n0iy.saturating_sub(radius)..=usize::min(n0iy+radius,cells_y-1) {
+            nodes[cells_y*ox + oy].blocked = true;
+        }}
+    }
+}
+
+#[inline]
+fn add_path_to_cost_map_old(path: &VecDeque<(usize, Option<usize>)>, cost_map: &mut [f64], cells_x: usize, cells_y: usize, radius: f64) {
+    for n in path.into_iter() {
+        let (n0ix, n0iy) = (n.0 / cells_y , n.0 % cells_y);
+        for ox in 0..cells_x { for oy in 0..cells_y {
+            let distance = f64::hypot(ox as f64 - n0ix as f64, oy as f64 - n0iy as f64);
+            cost_map[cells_y*ox + oy] += f64::max(radius - distance, 0.0); // TODO: refine this/rename radius
+        }}
+    }
+}
+
+#[inline]
+fn add_path_to_cost_map(
+    path: &VecDeque<(usize, Option<usize>)>,
+    cost_map: &mut [f64],
+    cells_x: usize, cells_y: usize,
+    radius: f64,
+) {
+    // 1. Pre-extract path coordinates to avoid recalculating them in the inner loop
+    let path_coords: Vec<(f64, f64)> = path
+        .iter()
+        .map(|n| {
+            let x = (n.0 / cells_y) as f64;
+            let y = (n.0 % cells_y) as f64;
+            (x, y)
+        })
+        .collect();
+
+    // 2. Iterate through every cell in the grid
+    for ox in 0..cells_x {
+        for oy in 0..cells_y {
+            let idx = cells_y * ox + oy;
+
+            // 3. Find the minimum distance from this cell to any point on the path
+            let min_distance = path_coords
+                .iter()
+                .map(|&(nx, ny)| f64::hypot(ox as f64 - nx, oy as f64 - ny))
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or(f64::INFINITY);
+
+            // 4. Calculate cost based on the nearest distance (e.g., linear falloff)
+            cost_map[idx] = f64::max(radius - min_distance, 0.0);
+        }
+    }
+}
+
+#[inline]
+fn to_channel(path: &VecDeque<(usize, Option<usize>)>, cells_y: usize, cell_offset_x: f64, cell_offset_y: f64, cell_size: f64) -> Channel {
+    path.iter()
         .map(|n| {
             let (n0ix, n0iy) = (n.0 / cells_y, n.0 % cells_y);
             [cell_offset_x + n0ix as f64 * cell_size, cell_offset_y + n0iy as f64 * cell_size]

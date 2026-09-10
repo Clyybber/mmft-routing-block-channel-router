@@ -1,6 +1,6 @@
 import { Box, Button, FormControl, FormHelperText, FormLabel, Input, Stack, Tooltip, Typography, useTheme } from "@mui/joy";
 import { useId } from "react";
-import { PortField, useConnectionState } from "../hooks/useConnectionState";
+import { LengthField, PortField, useConnectionState } from "../hooks/useConnectionState";
 import CheckIcon from '@mui/icons-material/Check';
 import ClearIcon from '@mui/icons-material/Clear';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
@@ -52,6 +52,12 @@ export function ConnectionEditor(props: {
                     connectionState={props.connectionState}
                     branchPort={props.connectionState.preview.branchPort}
                 />
+
+                <LengthInput
+                    connectionState={props.connectionState}
+                    desiredLength={props.connectionState.preview.desiredLength}
+                />
+
             </Stack>
 
             <Stack
@@ -213,6 +219,36 @@ export function BranchPortInput(props: {
         {props.branchPort.error !== undefined &&
             <FormHelperText>
                 {props.branchPort.error}
+            </FormHelperText>
+        }
+    </FormControl>
+}
+
+export function LengthInput(props: {
+    desiredLength: LengthField
+    connectionState: ReturnType<typeof useConnectionState>
+}) {
+    const id = useId()
+
+    return <FormControl {...(props.desiredLength.error !== undefined ? { error: true } : {})}>
+        <FormLabel htmlFor={id}>Desired Length (Optional)</FormLabel>
+        <Input
+            value={props.desiredLength.fieldValue}
+            placeholder={'e.g. 1.5'}
+            id={id}
+            slotProps={{ input: { inputMode: 'decimal' } }}
+            onChange={e => {
+                props.connectionState.preview.updateDesiredLength(e.target.value)
+            }}
+            sx={{
+                '& input':
+                    { textAlign: 'center' },
+                width: '10em'
+            }}
+        />
+        {props.desiredLength.error !== undefined &&
+            <FormHelperText>
+                {props.desiredLength.error}
             </FormHelperText>
         }
     </FormControl>

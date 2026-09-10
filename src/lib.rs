@@ -2,6 +2,7 @@ pub mod board_router;
 mod board_router_wasm;
 pub mod dxf;
 mod graph_search;
+mod desired_star;
 mod port_nomenclature;
 mod validation;
 pub mod utils;

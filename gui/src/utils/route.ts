@@ -26,7 +26,8 @@ export function route(input: InputState) {
             connections: Object.entries(input.connections).filter(([_, connection]) => connection.ports.length > 1).map(([c_id, connection]) => ({
                 id: parseInt(c_id), 
                 ports: connection.ports,
-                branch_port: connection.branchPort
+                branch_port: connection.branchPort,
+                desired_length: connection.desiredLength
             })),
             min_grid_size: 0,
             layout: input.parameters.layout.value,

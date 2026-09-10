@@ -45,6 +45,10 @@ path = "benches/compute_group_aggregates.rs"
 name = "valid_benchmarks"
 path = "benches/valid_benchmarks.rs"
 
+[[bin]]
+name = "testing"
+path = "benches/testing.rs"
+
 [[bench]]
 name = "benchmarks"
 harness = false

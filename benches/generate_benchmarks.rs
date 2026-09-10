@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+#![allow(unused_variables)]
 use std::{
     fs::{self, File},
     io::{BufWriter, Write},
@@ -844,7 +846,8 @@ fn random_port_connections(
             RouteInputConnection {
                 id: i as ConnectionID, 
                 ports: connection,
-                branch_port: None
+                branch_port: None,
+                desired_length: None
             }
         })
         .collect()
@@ -873,6 +876,7 @@ fn random_port_connections_incremental(
                 id: i as ConnectionID,
                 ports: connection.clone(),
                 branch_port: None,
+                desired_length: None
             });
             let is_valid = is_valid(&connections);
             if !is_valid {

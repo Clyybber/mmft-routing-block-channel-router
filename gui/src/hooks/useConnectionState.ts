@@ -6,6 +6,7 @@ export type PortConnectionMap = Record<number, undefined | Record<number, Connec
 export type ConnectionStateConnection = {
     ports: PortKey[]
     branchPort: PortKey | undefined
+    desiredLength: number | undefined
 }
 export type ConnectionsState = Record<ConnectionID, ConnectionStateConnection>
 
@@ -24,11 +25,18 @@ export type PortField = {
     error: string | undefined
 }
 
+export type LengthField = {
+    value: number | undefined
+    fieldValue: string
+    error: string | undefined
+}
+
 export type ConnectionPreviewState = {
     active: boolean
     connection: ConnectionID
     ports: PortField[]
     branchPort: PortField
+    desiredLength: LengthField
 }
 
 export type Boundaries = {
@@ -42,6 +50,11 @@ export const connectionPreviewStateDefault = {
     ports: [],
     branchPort: {
         index: undefined,
+        fieldValue: "",
+        error: undefined
+    },
+    desiredLength: {
+        value: undefined,
         fieldValue: "",
         error: undefined
     }
@@ -137,7 +150,7 @@ export function useConnectionState(props: {
         setConnections(remainingConnections)
     }
 
-    const isValid = () => connectionPreviewState.ports.every(p => p.error === undefined) && connectionPreviewState.branchPort.error === undefined
+    const isValid = () => connectionPreviewState.ports.every(p => p.error === undefined) && connectionPreviewState.branchPort.error === undefined && connectionPreviewState.desiredLength.error === undefined
 
     const isUsedByOtherThan = (port: PortKey, connection: ConnectionID) => (portConnectionMap[port[0]]?.[port[1]] !== undefined && portConnectionMap[port[0]]?.[port[1]] !== connection) || Object.entries(connections).some(([connectionId, c]) => parseInt(connectionId) !== connection && c.branchPort !== undefined && c.branchPort[0] === port[0] && c.branchPort[0] === port[1])
 
@@ -159,11 +172,27 @@ export function useConnectionState(props: {
         }
     }
 
+    const updateDesiredLength = (fieldValue: string) => {
+        const trimmed = fieldValue.trim()
+        const parsed = parseFloat(trimmed.replace(',', '.'))
+        const valid = trimmed !== '' && isFinite(parsed) && parsed > 0
+        setConnectionPreviewState(s => ({
+            ...s,
+            desiredLength: {
+                fieldValue,
+                value: valid ? parsed : undefined,
+                error: trimmed !== '' && !valid
+                    ? 'Enter a positive number or leave empty'
+                    : undefined
+            }
+        }))
+    }
+
     const unfinishedPorts = () => {
         return connectionPreviewState.ports.map((port, i) => [port, i] as [PortField, number]).filter(([port, _]) => port.index === undefined)
     }
 
-    const addOrUpdateConnection = (connection: ConnectionID, ports?: PortKey[], branchPort?: PortKey) => {
+    const addOrUpdateConnection = (connection: ConnectionID, ports?: PortKey[], branchPort?: PortKey, desiredLength?: number) => {
         if (connections[connection] !== undefined) {
             removeConnection(connection)
         }
@@ -182,7 +211,8 @@ export function useConnectionState(props: {
             ...c,
             [connection]: {
                 ports: ports ?? [],
-                branchPort
+                branchPort,
+                desiredLength
             }
         }))
     }
@@ -354,6 +384,11 @@ export function useConnectionState(props: {
                             fieldValue: connections[connection].branchPort !== undefined ? portIndexToString(connections[connection].branchPort) : "",
                             error: undefined
                         },
+                        desiredLength: {
+                            value: connections[connection].desiredLength,
+                            fieldValue: connections[connection].desiredLength !== undefined ? String(connections[connection].desiredLength) : "",
+                            error: undefined
+                        },
                         connection: connection
                     }))
                     return true
@@ -375,12 +410,17 @@ export function useConnectionState(props: {
                         index: undefined,
                         error: undefined
                     },
+                    desiredLength: {
+                        fieldValue: '',
+                        value: undefined,
+                        error: undefined
+                    },
                     connection: connection
                 }))
             },
             acceptPreview: () => {
                 setConnectionPreviewState(s => {
-                    addOrUpdateConnection(s.connection, s.ports.map(p => p.index as PortKey), s.branchPort.index)
+                    addOrUpdateConnection(s.connection, s.ports.map(p => p.index as PortKey), s.branchPort.index, s.desiredLength.value)
                     return { ...s, active: false }
                 })
             },
@@ -399,6 +439,8 @@ export function useConnectionState(props: {
             active: connectionPreviewState.active,
             ports: connectionPreviewState.ports,
             branchPort: connectionPreviewState.branchPort,
+            desiredLength: connectionPreviewState.desiredLength,
+            updateDesiredLength,
             connection: connectionPreviewState.connection,
         }
     }
